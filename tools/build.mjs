@@ -1,10 +1,10 @@
-// build.mjs — inject data/bestiary.json into the template → gmf.html (single-file doctrine).
+﻿// build.mjs — inject data/bestiary.json into the template → gmf.html (single-file doctrine).
 import { readFileSync, writeFileSync } from 'node:fs';
 // THE VERSION STAMP (v0.8.5, Adam's "still waiting for 0.8.4" — the subtitle
 // had said v0.8.0 since Table Ops): ONE source of truth, bumped here every
 // ship; the subtitle displays it, so "has it posted?" is answerable at a
 // glance. Ship ritual addendum: bump GMF_VERSION in the same commit you tag.
-const GMF_VERSION = 'v0.9.5';
+const GMF_VERSION = 'v0.9.6';
 const tpl = readFileSync('src/gmf.template.html', 'utf8');
 const data = JSON.parse(readFileSync('data/bestiary.json', 'utf8'));
 const refs = JSON.parse(readFileSync('data/refs.json', 'utf8'));

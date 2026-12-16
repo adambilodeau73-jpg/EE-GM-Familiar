@@ -628,8 +628,17 @@ function pickV(sel,idx){
   const f=VIEW[idx];
   const box=document.getElementById('stat-'+idx);
   if(f&&box){const i=Number(sel.value)||0;box.innerHTML=statHTML(f.variants[i]||f.variants[0],f.parent,i);}
+  // v0.9.6 (Astra H2): a variant change drops the stale derivation and
+  // rebuilds any open Advancer panel for the NEW variant — the next seed or
+  // Forge action can never trail the visible statblock.
+  delete ADVLAST[idx];
+  if(ADV.open===idx){const a=document.getElementById('adv-'+idx);if(a)a.innerHTML=advHTML(idx);}
 }
 function renderB(){
+  // v0.9.6 (Astra H2c): a re-filter or reorder rebuilds VIEW, so row indexes
+  // no longer mean what they meant — close any open Advancer and drop every
+  // cached derivation rather than let a reused position target the old family.
+  ADV.open=null;for(const k in ADVLAST)delete ADVLAST[k];
   const q=document.getElementById('b-q').value.toLowerCase();
   const ty=document.getElementById('b-type').value, sz=document.getElementById('b-size').value, crb=document.getElementById('b-cr').value, env=document.getElementById('b-env').value;
   let [lo,hi]=crb?crb.split('-').map(Number):[null,null];
@@ -698,7 +707,15 @@ function opsSeed(){
   renderOps();
 }
 function opsParty(){
-  for(const p of ROSTER)if(!OPS.combat.some(c=>c.src==='pc'&&c.name===p.name))OPS.combat.push({id:'c'+(++OPS.seq),src:'pc',name:p.name,init:null,hp:null,maxhp:null,cond:[]});
+  // v0.9.6 (Astra H3): membership runs on the LOCAL party id, not the
+  // display name — a renamed hero is still the same combatant, and two
+  // heroes who share a name both get seats.
+  let minted=false;
+  for(const p of ROSTER){
+    if(!p.pid){p.pid='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);minted=true;}
+    if(!OPS.combat.some(c=>c.src==='pc'&&((c.pid&&c.pid===p.pid)||(!c.pid&&c.name===p.name))))OPS.combat.push({id:'c'+(++OPS.seq),src:'pc',pid:p.pid,name:p.name,init:null,hp:null,maxhp:null,cond:[]});
+  }
+  if(minted)saveForge();
   opsSave();renderOps();
 }
 function opsAdhoc(){
@@ -1029,6 +1046,9 @@ function advStatHTML(d,fieldBtn){
 const ADVLAST={};
 function advGo(idx,vi){
   const f=VIEW[idx];
+  // v0.9.6 (Astra H2): act on the VISIBLE variant — the live selector wins
+  // over the index baked into the handler at render time.
+  const _vs=document.querySelector(`[id="vsel-${idx}"]`);if(_vs)vi=+_vs.value||0;
   const hd=+(document.getElementById('advhd-'+idx)?.value)||null;
   const ov=document.getElementById('advov-'+idx)?.value||'';
   const ovl=+(document.getElementById('advovl-'+idx)?.value)||0;
@@ -1049,7 +1069,10 @@ function trayStats(i){
   box.innerHTML=box.innerHTML?'':(TRAY[i]&&TRAY[i].d?advStatHTML(TRAY[i].d,''):'');
 }
 function advSeed(idx,vi){
-  const f=VIEW[idx];const v=f.variants[vi]||f.variants[0];
+  const f=VIEW[idx];
+  // v0.9.6 (Astra H2): the seed is cut from the VISIBLE variant, always.
+  const _vs=document.querySelector(`[id="vsel-${idx}"]`);if(_vs)vi=+_vs.value||0;
+  const v=f.variants[vi]||f.variants[0];
   // v0.6.5 (Adam's Aasimar import): the seed carries the PLAN — the panel's
   // advanced HD and class overlay picks ride along so the CG pre-assigns
   // them — plus the AC lines (natural armor stops being a GM chore).
@@ -1086,19 +1109,41 @@ function forgeImport(inp){
     // of one, and the import always says what it did.
     let chars=Array.isArray(data)?data:(Array.isArray(data&&data.chars)?data.chars:null);
     if(!chars&&data&&typeof data==='object'&&(data.name||data.classes||data.attrs))chars=[data];
-    let added=0;
+    // v0.9.6 (Astra H3): identity-aware import — the CG id travels with the
+    // member, so a reimport UPDATES the same hero instead of appending a
+    // twin (four PCs imported twice used to count eight and inflate the
+    // party CR while Table Ops still showed four). Matching: CG id first;
+    // exact full name for id-less records; everything else appends as new.
+    // Updates ripple the rename into Table Ops rows by LOCAL id, so
+    // initiative, HP and conditions survive a rename or level-up.
+    let added=0,updated=0,unchanged=0,skipped=0;
+    const mintPid=()=>'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
     for(const c of (chars||[])){
       if(!c||typeof c!=='object')continue;
-      const name=c.name||c.charName||'PC';
+      // v0.9.6 (Astra H3d): an empty or unrecognizable row cannot silently
+      // mint a phantom "PC" — a member needs a name, classes or an id.
+      if(!(c.name||c.charName)&&!Array.isArray(c.classes)&&c.id==null){skipped++;continue;}
+      const name=String(c.name||c.charName||'PC').slice(0,40);
       let ecl=c.ecl??c.level??null;
       if(ecl==null&&Array.isArray(c.classes))ecl=c.classes.reduce((t,k)=>t+(+k.lvl||+k.level||0),0);
       if(ecl==null&&c.cls&&c.lvl)ecl=+c.lvl;
       ecl=(+ecl||1)+(+c.rlm||+c.racialLevelMod||0);
-      ROSTER.push({name:String(name).slice(0,40),ecl:Math.max(1,Math.round(ecl))});
-      added++;
+      ecl=Math.max(1,Math.round(ecl));
+      const cgid=c.id!=null?String(c.id):null;
+      const hit=cgid?ROSTER.find(p=>p.cgid===cgid):ROSTER.find(p=>!p.cgid&&p.name===name);
+      if(hit){
+        if(hit.name===name&&hit.ecl===ecl){unchanged++;continue;}
+        if(!hit.pid)hit.pid=mintPid();
+        if(OPS&&Array.isArray(OPS.combat))for(const row of OPS.combat)if(row.src==='pc'&&((row.pid&&row.pid===hit.pid)||(!row.pid&&row.name===hit.name))){row.name=name;row.pid=hit.pid;}
+        hit.name=name;hit.ecl=ecl;updated++;
+      }else{
+        ROSTER.push({name,ecl,cgid,pid:mintPid()});
+        added++;
+      }
     }
-    saveForge();renderF();
-    forgeImportNote(added?`Imported ${added} party member${added===1?'':'s'} from ${fname}.`:`No heroes recognized in ${fname} — expected a CG roster export (Export Roster) or a single-hero export.`);
+    saveForge();if(updated&&typeof opsSave==='function'&&OPS)opsSave();renderF();if(updated&&typeof renderOps==='function')try{renderOps();}catch(e){}
+    const bits=[added?`${added} added`:'',updated?`${updated} updated`:'',unchanged?`${unchanged} unchanged`:'',skipped?`${skipped} skipped (unrecognizable)`:''].filter(Boolean).join(', ');
+    forgeImportNote(bits?`Import from ${fname}: ${bits}.`:`No heroes recognized in ${fname} — expected a CG roster export (Export Roster) or a single-hero export.`);
   }catch(e){forgeImportNote(`Could not read ${fname} — not valid JSON (expected a Character Generator export).`);}};
   rd.readAsText(f); inp.value='';
 }
@@ -1113,7 +1158,9 @@ function forgeImportNote(msg){
 function forgeAddPC(){
   const n=document.getElementById('f-pcname').value.trim()||'PC';
   const l=Math.max(1,Math.round(+document.getElementById('f-pclvl').value||1));
-  ROSTER.push({name:n,ecl:l});document.getElementById('f-pcname').value='';document.getElementById('f-pclvl').value='';
+  // v0.9.6 (Astra H3): hand-added members carry a local id too (no CG id).
+  ROSTER.push({name:n,ecl:l,cgid:null,pid:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,5)});
+  document.getElementById('f-pcname').value='';document.getElementById('f-pclvl').value='';
   saveForge();renderF();
 }
 function forgeDropPC(i){ROSTER.splice(i,1);saveForge();renderF();}
