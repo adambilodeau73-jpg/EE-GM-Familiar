@@ -261,8 +261,8 @@ details.tut .body p{margin:.55em 0}
         <button class="fbtn" onclick="forgeAddPC()">Add</button>
       </div>
       <div class="bar" style="padding:4px 0">
-        <label title="GMG p.39: Favored or Heroic attribute generation = +1 party CR"><input type="checkbox" id="f-attrgen" onchange="renderF()"> Favored/Heroic attributes</label>
-        <label title="GMG p.40: fine-tune the party CR ±1 as your table's results dictate">Fine-tune <select id="f-tune" onchange="renderF()"><option value="-1">−1</option><option value="0" selected>0</option><option value="1">+1</option></select></label>
+        <label title="GMG p.39: Favored or Heroic attribute generation = +1 party CR (a permanent fact of the party — saved with it)"><input type="checkbox" id="f-attrgen" onchange="pmodsSave();renderF()"> Favored/Heroic attributes</label>
+        <label title="GMG p.40: fine-tune the party CR ±1 as your table's results dictate (the GM's standing calibration — saved with the party)">Fine-tune <select id="f-tune" onchange="pmodsSave();renderF()"><option value="-1">−1</option><option value="0" selected>0</option><option value="1">+1</option></select></label>
       </div>
       <div class="fparty" id="f-partycr"></div>
     </div>
@@ -413,7 +413,7 @@ details.tut .body p{margin:.55em 0}
     <label style="display:flex;align-items:center;gap:5px;font-size:.85em;color:var(--dim);white-space:nowrap"><input type="checkbox" id="lo-flip" onchange="loSet()" style="width:auto"> the Flip</label>
     <button class="qbtn qbtn-pri" onclick="loWeave()" title="Roll the skeleton's unlocked dials and draw a twist">🧵 Weave!</button>
     <button class="qbtn" onclick="loFate()" title="Let the dice choose everything: 1–17 picks the skeleton, 18–19 deals a Red Herring, a natural 20 lands Close to Home">🎲 Fate's d20</button>
-    <button class="qbtn" onclick="loCopy()" title="Copy the woven premise as text">⧉ Copy</button>
+    <button class="qbtn" onclick="loCopy()" title="The FULL dossier — twists, hidden truths and GM notes included. Spoilers by design.">⧉ Copy (GM)</button> <button class="qbtn" onclick="loCopyPlayer()" title="The surface weave only — genre and premise, no twist, no Fate's d20, nothing beneath the weave. Safe to hand across the screen.">⧉ Copy for players</button>
     <span class="count" id="lo-status" role="status" aria-live="polite"></span>
   </div>
   <div id="lo-axes"></div>
@@ -1030,7 +1030,7 @@ function advHTML(idx){
   const hi=Math.max(...br.map(b=>b.hi));
   return `<div style="padding:6px 12px"><span class="fshare">Advancement: ${esc(v.advancement)}</span><div class="bar" style="padding:6px 0">HD <input type="number" id="advhd-${idx}" min="${oldHD}" max="${hi}" value="${oldHD}" style="width:70px" onchange="advGo(${idx},${vi})">${advOverlayHTML(idx,vi,oldHD)}</div><div id="advout-${idx}"></div></div>`;
 }
-const advOverlayHTML=(idx,vi,oldHD)=>` <label title="The HH's Ordinary classes (hero equivalents minus features/Defense/AP) — the NPC silhouette; for a true classed character (Expert, Rogue, the full menu), Send to CG">+ <select id="advov-${idx}" onchange="advGo(${idx},${vi})"><option value="">no class</option><optgroup label="Hero (Villain)">${Object.keys(OVERLAYS).filter(k=>k&&OVERLAYS[k].grp==='Hero (Villain)').map(k=>`<option>${k}</option>`).join('')}</optgroup><optgroup label="Basic">${Object.keys(OVERLAYS).filter(k=>k&&OVERLAYS[k].grp==='Basic').map(k=>`<option>${k}</option>`).join('')}</optgroup></select> <input type="number" id="advovl-${idx}" min="0" max="20" value="0" style="width:60px" onchange="advGo(${idx},${vi})"></label> <button class="fbtn" onclick="advSeed(${idx},${vi})" title="Export the creature seed for the Character Generator's Monstrous Heritage import — ARRIVING in a coming CG version; the seed format is fixed, your file will work then">Seed → CG</button>`;
+const advOverlayHTML=(idx,vi,oldHD)=>` <label title="The HH's Ordinary classes (hero equivalents minus features/Defense/AP) — the NPC silhouette; for a true classed character (Expert, Rogue, the full menu), Send to CG">+ <select id="advov-${idx}" onchange="advGo(${idx},${vi})"><option value="">no class</option><optgroup label="Hero (Villain)">${Object.keys(OVERLAYS).filter(k=>k&&OVERLAYS[k].grp==='Hero (Villain)').map(k=>`<option>${k}</option>`).join('')}</optgroup><optgroup label="Basic">${Object.keys(OVERLAYS).filter(k=>k&&OVERLAYS[k].grp==='Basic').map(k=>`<option>${k}</option>`).join('')}</optgroup></select> <input type="number" id="advovl-${idx}" min="0" max="20" value="0" style="width:60px" onchange="advGo(${idx},${vi})"></label> <button class="fbtn" onclick="advSeed(${idx},${vi})" title="Export the creature seed for the Character Generator's Monstrous Heritage import (CG v9.15+): Roster → ⬆ Import — advanced HD, class plans and the AC line ride along">Seed → CG</button>`;
 // The derived statline, shared by the Advancer panel AND the Forge tray's
 // stats toggle (v0.6.3, Adam's Terror-of-the-Greymist-Moors catch: a fielded
 // advanced creature must carry its whole body through save/load, forever).
@@ -1080,12 +1080,15 @@ function advSeed(idx,vi){
   const hdPick=+(document.getElementById('advhd-'+idx)?.value)||null;
   const ovPick=document.getElementById('advov-'+idx)?.value||'';
   const ovlPick=+(document.getElementById('advovl-'+idx)?.value)||0;
-  const seed={seed:'ee-creature',from:'GMF v0.6.5',fam:f.parent,label:v.label,size:v.size,type:v.type,hit_dice:v.hit_dice,attributes:v.attributes,saves:v.saves_dodge,ba_grapple_parry:v.ba_grapple_parry,attack:v.attack,full_attack:v.full_attack,special_attacks:v.special_attacks,special_qualities:v.special_qualities,level_adjustment:v.level_adjustment,advancement:v.advancement,
+  // v0.9.7 (Astra triage row 5): producer version separated from schema —
+  // `seed` is the SCHEMA marker (the CG keys on it; unchanged since v0.6.5,
+  // older files keep loading), `from` stamps the producing build.
+  const seed={seed:'ee-creature',schema:'ee-creature/1.0',from:'GMF '+GMF_VERSION,fam:f.parent,label:v.label,size:v.size,type:v.type,hit_dice:v.hit_dice,attributes:v.attributes,saves:v.saves_dodge,ba_grapple_parry:v.ba_grapple_parry,attack:v.attack,full_attack:v.full_attack,special_attacks:v.special_attacks,special_qualities:v.special_qualities,level_adjustment:v.level_adjustment,advancement:v.advancement,
     touch_full_ac_t_ac:v.touch_full_ac_t_ac,t_ac_system_adj:v.t_ac_system_adj,
     ...(hdPick&&baseHD&&hdPick>+baseHD?{hdPlan:hdPick}:{}),
     ...(ovPick&&ovlPick>0?{classPlan:{name:ovPick,levels:ovlPick}}:{})};
   const a=document.createElement('a');a.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(seed,null,1));a.download=(f.parent+'_seed.json').toLowerCase().replace(/[^a-z0-9._-]+/g,'_');a.click();
-  const n=document.getElementById('advout-'+idx);if(n&&!n.querySelector('.seednote'))n.insertAdjacentHTML('afterbegin','<div class="fshare seednote">Seed saved. The Character Generator’s Monstrous Heritage import arrives in a coming CG version — the seed format is fixed, so this file will work the day it lands.</div>');
+  const n=document.getElementById('advout-'+idx);if(n&&!n.querySelector('.seednote'))n.insertAdjacentHTML('afterbegin','<div class="fshare seednote">Seed saved. In the Character Generator (v9.15+): Roster → ⬆ Import — the hero arrives with racial HD, any class plan, and natural armor pre-wired.</div>');
 }
 // 🔨 THE ENCOUNTER FORGE (v0.6.0, Adam: "the word is given", 2026-10-12).
 // The arcane arithmetic stays below decks: EL = 2·log2(Σ 2^(CR/2)) — every
@@ -1124,11 +1127,20 @@ function forgeImport(inp){
       // mint a phantom "PC" — a member needs a name, classes or an id.
       if(!(c.name||c.charName)&&!Array.isArray(c.classes)&&c.id==null){skipped++;continue;}
       const name=String(c.name||c.charName||'PC').slice(0,40);
-      let ecl=c.ecl??c.level??null;
-      if(ecl==null&&Array.isArray(c.classes))ecl=c.classes.reduce((t,k)=>t+(+k.lvl||+k.level||0),0);
-      if(ecl==null&&c.cls&&c.lvl)ecl=+c.lvl;
-      ecl=(+ecl||1)+(+c.rlm||+c.racialLevelMod||0);
-      ecl=Math.max(1,Math.round(ecl));
+      // v0.9.7 (Astra triage row 6, Adam's ruling 2026-12-16): an explicit
+      // final ECL is AUTHORITATIVE — formats that define it (the CG computes
+      // it race-inclusive) never get RLM re-added; the modifier applies only
+      // when we must DERIVE the figure from class levels. RLM lives on the
+      // race and the source app adds/removes it with the race (bio-wizardry
+      // included) — the import takes the final number on faith.
+      let ecl=c.ecl??null;
+      if(ecl==null){
+        ecl=c.level??null;
+        if(ecl==null&&Array.isArray(c.classes))ecl=c.classes.reduce((t,k)=>t+(+k.lvl||+k.level||0),0);
+        if(ecl==null&&c.cls&&c.lvl)ecl=+c.lvl;
+        ecl=(+ecl||1)+(+c.rlm||+c.racialLevelMod||0);
+      }
+      ecl=Math.max(1,Math.round(+ecl||1));
       const cgid=c.id!=null?String(c.id):null;
       const hit=cgid?ROSTER.find(p=>p.cgid===cgid):ROSTER.find(p=>!p.cgid&&p.name===name);
       if(hit){
@@ -1164,6 +1176,13 @@ function forgeAddPC(){
   saveForge();renderF();
 }
 function forgeDropPC(i){ROSTER.splice(i,1);saveForge();renderF();}
+// v0.9.7 (Astra triage row 1, Adam's transient-vs-permanent ruling
+// 2026-12-16): both party modifiers DESCRIBE THE PARTY, not the moment —
+// attribute generation is a permanent fact of how the heroes were made
+// (GMG p.39), and the fine-tune dial is the GM's standing calibration
+// (GMG p.40) — so both persist with the party across reloads.
+function pmodsSave(){try{localStorage.setItem('gmf_pmods',JSON.stringify({gen:!!document.getElementById('f-attrgen').checked,tune:document.getElementById('f-tune').value||'0'}))}catch(e){}}
+function pmodsLoad(){try{const m=JSON.parse(localStorage.getItem('gmf_pmods')||'null');if(m){document.getElementById('f-attrgen').checked=!!m.gen;document.getElementById('f-tune').value=String(m.tune??'0');}}catch(e){}}
 function partyCR(){
   if(!ROSTER.length)return null;
   const avg=ROSTER.reduce((t,p)=>t+p.ecl,0)/ROSTER.length;
@@ -1275,7 +1294,7 @@ function renderF(){
   const ratings=TRAY.map(t=>{const f=BESTIARY.find(x=>x.parent===t.fam);const tr=String((f&&f.variants[t.vi]&&f.variants[t.vi].treasure)||'').toLowerCase();return /triple/.test(tr)?3:/double/.test(tr)?2:/none/.test(tr)?0:1;});
   const defMult=ratings.length?Math.max(...ratings):1;
   const ms=document.getElementById('f-tmult');if(ms&&!ms.dataset.touched)ms.value=String(defMult);
-  meter.innerHTML=`<div class="fmeter">Encounter Level <b>${el}</b>${bandTxt}</div><div class="fshare">${shareTxt}</div>${xp}`+
+  meter.innerHTML=`<div class="fmeter">Encounter Level <b>${el}</b>${bandTxt} <span class="fshare" title="v0.9.7 (Adam's paper-trail ruling): the Forge always prices in E&E's native calculus — Massive Damage surcharge included. The Rules Lens may show a lower SRD-dialect CR for the same creature; both are labeled so the discrepancy explains itself.">· E&E calculus</span></div><div class="fshare">${shareTxt}</div>${xp}`+
     (solo?'<div class="fwarn">⚠ A lone foe against a full party is out-acted four to one — lone CR-equal foes historically under-perform their level. Consider minions to spread the blows, or aim a band higher. (See the Adjudicator on action economy.)</div>':'');
   renderFSaved();
 }
@@ -1533,7 +1552,9 @@ function loRender(){
 function loText(){
   const s=loSkel(),g=LO.genre>=0?LOOM.genres[LO.genre]:null,F=LO.fate,FD=LOOM.fate;
   const hidden=F&&F.truth; // when a truth hides beneath, the Flip moves down with it
-  const L=[`THE LOOM — ${s.name} (${s.conflict}; GMG archetypes: ${s.arch.join(', ')})`];
+  // v0.9.7 (Astra triage row 4, Adam's gavel): the full copy is LABELED as
+  // the GM dossier — the player-safe handout lives in loTextPlayer below.
+  const L=[`THE LOOM — GM DOSSIER (spoilers: twists, truths and table notes) — ${s.name} (${s.conflict}; GMG archetypes: ${s.arch.join(', ')})`];
   if(F&&FD){
     if(F.kind==='straight')L.push(`Fate's d20: ${F.d20} — the dice set the warp.`);
     else if(F.kind==='herring')L.push(`Fate's d20: ${F.d20} — RED HERRING. The weave above is the façade; the truth is below, GM only.`);
@@ -1555,10 +1576,27 @@ function loText(){
   return L.join('\n');
 }
 async function loCopy(){
-  try{await navigator.clipboard.writeText(loText());loStatus('premise copied')}
+  try{await navigator.clipboard.writeText(loText());loStatus('GM dossier copied')}
   catch(e){loStatus('copy was blocked by the browser — select and copy by hand')}
 }
-initFilters();renderB();renderA();renderF();renderS();renderL();renderAc();opsLoad();renderOps();loInit();initTuts();
+// v0.9.7 (Astra triage row 4, Adam's gavel 2026-12-16): the player-safe
+// handout — the surface weave only. No Fate's d20 meta, no twist, no
+// subplots, no Flip, no register/gloss (GM craft), and NEVER the
+// beneath-the-weave truth: a Red Herring hands players its façade, which
+// is the whole point of a façade.
+function loTextPlayer(){
+  const s=loSkel(),g=LO.genre>=0?LOOM.genres[LO.genre]:null;
+  const L=['THE TALE SO FAR — a player handout'];
+  if(g)L.push(`Genre: ${g.n} — ${g.skin}`);
+  L.push('',loPremise());
+  L.push('','— woven on the Loom · The Game Master\'s Familiar · gm.epicsandepochs.com');
+  return L.join('\n');
+}
+async function loCopyPlayer(){
+  try{await navigator.clipboard.writeText(loTextPlayer());loStatus('player handout copied — no spoilers aboard')}
+  catch(e){loStatus('copy was blocked by the browser — select and copy by hand')}
+}
+initFilters();renderB();renderA();pmodsLoad();renderF();renderS();renderL();renderAc();opsLoad();renderOps();loInit();initTuts();
 </script>
 </body>
 </html>
