@@ -744,7 +744,13 @@ function opsParticipants(){
     for(const e of (OPS.events||[])){
       if(e.kind==='join')set.push({pid:e.pid||null,name:e.who});
       else if(e.kind==='depart'){
-        const i=e.pid?set.findIndex(x=>x.pid===e.pid):set.findIndex(x=>!x.pid&&x.name===e.who);
+        // v0.9.10 (Astra RC5): a pid-less departure (v0.9.8-era event)
+        // resolves a UNIQUE full-name match across ALL reconstructed
+        // participants — the snapshot may hold the pid the old event never
+        // recorded. Ambiguity stays unresolved; events with an id require it.
+        let i=-1;
+        if(e.pid)i=set.findIndex(x=>x.pid===e.pid);
+        else{const m=set.map((x,j)=>({x,j})).filter(v=>v.x.name===e.who);if(m.length===1)i=m[0].j;}
         if(i>=0)set.splice(i,1);
       }
     }
