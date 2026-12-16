@@ -672,7 +672,7 @@ function renderB(){
 // action, exported whole. The event log IS the recap's source of truth —
 // the competitive insight that re-anchored the whole subscription.
 let OPS=null;
-function opsBlank(){return {id:'s-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),campaign:'',title:'',date:new Date().toISOString().slice(0,10),registers:[],rosterSnapshot:ROSTER.map(p=>({...p})),combat:[],round:0,seq:0,events:[]};}
+function opsBlank(){return {id:'s-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),campaign:'',title:'',date:new Date().toISOString().slice(0,10),registers:[],rosterSnapshot:ROSTER.map(p=>({...p})),participants:ROSTER.map(p=>({pid:p.pid||null,name:p.name})),combat:[],round:0,seq:0,events:[]};}
 function opsLoad(){try{OPS=JSON.parse(localStorage.getItem('gmf_session_active'));}catch(e){}if(!OPS)OPS=opsBlank();}
 function opsSave(){try{localStorage.setItem('gmf_session_active',JSON.stringify(OPS));}catch(e){}}
 function EV(kind,fields){OPS.events.push({seq:++OPS.seq,t:new Date().toISOString(),kind,...(fields||{})});opsSave();renderOpsLog();}
@@ -707,33 +707,76 @@ function opsSeed(){
   EV('encounter',{data:{name:e.name,foes:e.tray.map(t=>({fam:t.fam,n:t.n}))}});
   renderOps();
 }
-// v0.9.8 (Astra triage row 2 — Adam's gavel, the lazy snapshot): a session
-// created before the roster arrived gets its roll call stamped at the first
-// party-touching moment (Add Party), or at export as the last resort; later
-// arrivals and exits are logged, so any session can answer who played.
-// Sessions older than the roster itself stay honest: the export marks a
-// late stamp rather than inventing history.
+// v0.9.8 (Astra triage row 2 — Adam's gavel, the lazy snapshot), REBUILT in
+// v0.9.9 per Astra's RC1/RC2 repair spec (Adam approved 2026-12-16): the
+// session keeps THREE distinct records —
+//   1. the OPENING ROLL CALL (rosterSnapshot): stamped once at the first
+//      Add Party or at export (with the honest provenance note), pids
+//      minted BEFORE the copy, immutable history thereafter;
+//   2. CURRENT PARTICIPANTS (participants): initialized from the opening
+//      ids, maintained by join/depart events, persisted with the session —
+//      participation is judged here, never against the opening snapshot
+//      (RC1: a late joiner could join but never depart) and never by bare
+//      name when ids exist (RC2: same-name members blurred);
+//   3. the EVENT HISTORY: join/depart carry the local id AND the display
+//      name at the time — events are immutable, names are historical.
+// Adam's distinction (2026-12-16): removing a combat SEAT is housekeeping;
+// session membership changes only at the Forge roster.
+const _mintPid=()=>'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
 function opsStampParty(origin){
   if(!OPS||!ROSTER.length)return;
   if(!OPS.rosterSnapshot||!OPS.rosterSnapshot.length){
+    let minted=false;
+    for(const p of ROSTER)if(!p.pid){p.pid=_mintPid();minted=true;}
+    if(minted)saveForge();
     OPS.rosterSnapshot=ROSTER.map(p=>({...p}));
-    if(origin!=='at export')EV('party',{data:{members:ROSTER.map(p=>p.name)}});
+    OPS.participants=ROSTER.map(p=>({pid:p.pid,name:p.name}));
+    if(origin!=='at export')EV('party',{data:{members:ROSTER.map(p=>p.name)},pids:ROSTER.map(p=>p.pid)});
     else{OPS.snapshotNote='roll call stamped at export — the session predates the roster import';opsSave();}
   }
+}
+// The current-participants set; sessions recorded before v0.9.9 reconstruct
+// it once from the opening roll call plus event replay.
+function opsParticipants(){
+  if(!OPS)return [];
+  if(!Array.isArray(OPS.participants)){
+    const set=(OPS.rosterSnapshot||[]).map(s=>({pid:s.pid||null,name:s.name}));
+    for(const e of (OPS.events||[])){
+      if(e.kind==='join')set.push({pid:e.pid||null,name:e.who});
+      else if(e.kind==='depart'){
+        const i=e.pid?set.findIndex(x=>x.pid===e.pid):set.findIndex(x=>!x.pid&&x.name===e.who);
+        if(i>=0)set.splice(i,1);
+      }
+    }
+    OPS.participants=set;opsSave();
+  }
+  return OPS.participants;
+}
+// Membership test per the spec: ids compare only to ids; a legacy entry
+// without an id accepts a UNIQUE full-name match (and adopts the id);
+// an ambiguous name is left unresolved rather than invented.
+function _partFind(parts,p){
+  if(p.pid){const i=parts.findIndex(x=>x.pid&&x.pid===p.pid);if(i>=0)return i;}
+  const legacy=parts.map((x,i)=>({x,i})).filter(e=>!e.x.pid&&e.x.name===p.name);
+  if(legacy.length===1){if(p.pid)legacy[0].x.pid=p.pid;return legacy[0].i;}
+  return -1;
 }
 function opsParty(){
   // v0.9.6 (Astra H3): membership runs on the LOCAL party id, not the
   // display name — a renamed hero is still the same combatant, and two
   // heroes who share a name both get seats.
   opsStampParty('at Add Party');
-  const snap=OPS.rosterSnapshot||[];
+  const parts=opsParticipants();
   let minted=false;
   for(const p of ROSTER){
-    if(!p.pid){p.pid='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);minted=true;}
+    if(!p.pid){p.pid=_mintPid();minted=true;}
+    // seating and participation are evaluated separately (her spec):
     if(!OPS.combat.some(c=>c.src==='pc'&&((c.pid&&c.pid===p.pid)||(!c.pid&&c.name===p.name)))){
       OPS.combat.push({id:'c'+(++OPS.seq),src:'pc',pid:p.pid,name:p.name,init:null,hp:null,maxhp:null,cond:[]});
-      // a seat for someone outside the stamped roll call = a mid-session join
-      if(snap.length&&!snap.some(s=>(s.pid&&s.pid===p.pid)||s.name===p.name))EV('join',{who:p.name});
+    }
+    if(_partFind(parts,p)<0){
+      parts.push({pid:p.pid,name:p.name});
+      EV('join',{who:p.name,pid:p.pid});
     }
   }
   if(minted)saveForge();
@@ -1181,6 +1224,9 @@ function forgeImport(inp){
         if(hit.name===name&&hit.ecl===ecl){unchanged++;continue;}
         if(!hit.pid)hit.pid=mintPid();
         if(OPS&&Array.isArray(OPS.combat))for(const row of OPS.combat)if(row.src==='pc'&&((row.pid&&row.pid===hit.pid)||(!row.pid&&row.name===hit.name))){row.name=name;row.pid=hit.pid;}
+        // v0.9.9 (RC2b): the participants record follows the rename by local
+        // id — past events keep their historical display names untouched.
+        if(OPS&&Array.isArray(OPS.participants)){const pe=OPS.participants.find(x=>x.pid&&x.pid===hit.pid);if(pe)pe.name=name;}
         hit.name=name;hit.ecl=ecl;updated++;
       }else{
         ROSTER.push({name,ecl,cgid,pid:mintPid()});
@@ -1212,8 +1258,16 @@ function forgeAddPC(){
 function forgeDropPC(i){
   const p=ROSTER[i];
   ROSTER.splice(i,1);saveForge();renderF();
-  // v0.9.8 (row 2): a drop of someone on the session's roll call is a departure
-  if(p&&OPS&&Array.isArray(OPS.rosterSnapshot)&&OPS.rosterSnapshot.some(s=>(s.pid&&s.pid===p.pid)||s.name===p.name))EV('depart',{who:p.name});
+  // v0.9.9 (Astra RC1/RC2): departure is judged against CURRENT PARTICIPANTS
+  // by local id — a late joiner can leave (RC1), and only the actual removed
+  // member departs when names collide (RC2). An unseated newcomer who never
+  // joined adds no event (RC1c). Combat-seat removal stays housekeeping
+  // (Adam's distinction): membership changes only here, at the Forge roster.
+  if(p&&OPS){
+    const parts=opsParticipants();
+    const ix=_partFind(parts,p);
+    if(ix>=0){parts.splice(ix,1);EV('depart',{who:p.name,pid:p.pid});}
+  }
 }
 // v0.9.7 (Astra triage row 1, Adam's transient-vs-permanent ruling
 // 2026-12-16): both party modifiers DESCRIBE THE PARTY, not the moment —
