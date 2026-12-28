@@ -297,8 +297,15 @@ for (const f of merged) {
     const st = v.size_type || '';
     v.size = (st.match(/^(Fine|Diminutive|Tiny|Small|Medium|Large|Huge|Gargantuan|Colossal)/i) || [null])[0];
     v.type = (st.match(/(Aberration|Animal|Construct|Dragon|Elemental|Fey|Giant|Humanoid|Magical Beast|Monstrous Humanoid|Ooze|Outsider|Plant|Undead|Vermin)/i) || [null])[0];
-    const cr = (v.challenge_rating || '').match(/^(\d+)(?:\/(\d+))?/);
+    // ECR-6 (Astra): normalize Unicode fractions and slash forms BEFORE the
+    // numeric conversion — Hobgoblin ½, Kobold ¼ and Zap ¼ were harvesting
+    // as null and vanishing from the Forge picker.
+    const _crRaw = String(v.challenge_rating || '').trim()
+      .replace(/½/g, '1/2').replace(/¼/g, '1/4').replace(/⅓/g, '1/3')
+      .replace(/⅙/g, '1/6').replace(/⅛/g, '1/8').replace(/⅒/g, '1/10');
+    const cr = _crRaw.match(/^(\d+)(?:\s*\/\s*(\d+))?/);
     v.cr = cr ? (cr[2] ? Number(cr[1]) / Number(cr[2]) : Number(cr[1])) : null;
+    if (v.cr == null && /\d/.test(_crRaw) && !/master/i.test(_crRaw)) console.warn(`  ⚠ unparsed numeric-looking CR: ${f.parent} / ${v.label}: "${v.challenge_rating}"`);
   }
   f.types = [...new Set(f.variants.map(v => v.type).filter(Boolean))];
   f.sizes = [...new Set(f.variants.map(v => v.size).filter(Boolean))];
