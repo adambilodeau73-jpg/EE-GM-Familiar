@@ -1641,17 +1641,36 @@ function encLoad(){
   try{const enc=JSON.parse(raw);return Array.isArray(enc)?{ok:true,enc}:{ok:false,enc:[]};}
   catch(e){return {ok:false,enc:[]};}
 }
+// v0.9.15 (Astra's IRO-17): the save carries a PENDING OPERATION ID — a
+// write that landed but failed its verification read is recognized on retry
+// (same id, same payload = already saved, nothing appends), so the GM's
+// retry never duplicates; a deliberate second identical encounter is a new
+// operation and keeps its own id. Verification checks the actual record,
+// not the collection length.
 function forgeSave(){
   if(!TRAY.length)return;
   const L=encLoad();
   if(!L.ok){forgeImportNote('⚠ The saved-encounter library cannot be read — nothing was written. The tray is kept; export or clear storage, then save again.');return;}
   const enc=L.enc;
-  enc.push({id:'e'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),name:document.getElementById('f-encname').value.trim()||'Encounter '+(enc.length+1),tray:TRAY,saved:new Date().toISOString().slice(0,10)});
+  const _name=document.getElementById('f-encname').value.trim()||'Encounter '+(enc.length+1);
+  const _payload=JSON.stringify({name:_name,tray:TRAY});
+  let pend=null;try{pend=JSON.parse(localStorage.getItem('gmf_enc_pending')||'null');}catch(e){pend=null;}
+  const op=(pend&&pend.payload===_payload)?pend.id:('e'+Date.now().toString(36)+Math.random().toString(36).slice(2,5));
+  const landed=enc.find(x=>x&&x.id===op);
+  if(landed&&JSON.stringify({name:landed.name,tray:landed.tray})===_payload){
+    // the prior write landed; only its verification failed — confirm, done
+    try{localStorage.removeItem('gmf_enc_pending');}catch(e){}
+    document.getElementById('f-encname').value='';renderFSaved();return;
+  }
+  try{localStorage.setItem('gmf_enc_pending',JSON.stringify({id:op,payload:_payload}));}catch(e){}
+  enc.push({id:op,name:_name,tray:TRAY,saved:new Date().toISOString().slice(0,10)});
   try{
     localStorage.setItem('gmf_encounters',JSON.stringify(enc));
     const back=JSON.parse(localStorage.getItem('gmf_encounters')||'[]');
-    if(!Array.isArray(back)||back.length!==enc.length)throw new Error('verify');
-  }catch(e){forgeImportNote('⚠ The encounter could not be saved (storage full?). The tray and its name are kept — clear space and save again.');renderFSaved();return;}
+    const rec=Array.isArray(back)?back.find(x=>x&&x.id===op):null;
+    if(!rec||rec.name!==_name)throw new Error('verify');
+  }catch(e){forgeImportNote('⚠ The encounter could not be saved (storage full?). The tray and its name are kept — clear space and save again (a retry never duplicates).');renderFSaved();return;}
+  try{localStorage.removeItem('gmf_enc_pending');}catch(e){}
   document.getElementById('f-encname').value='';renderFSaved();
 }
 function forgeLoad(i){const L=encLoad();if(!L.ok){forgeImportNote('⚠ The saved-encounter library cannot be read.');return;}if(L.enc[i]){TRAY=L.enc[i].tray;saveForge();renderF();}}
