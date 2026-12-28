@@ -1402,15 +1402,25 @@ function forgeImport(inp){
       // pre-v0.9.6 roster converges on reimport instead of twinning. Two
       // same-name legacy rows = ambiguous: never silently merged, appends
       // as before. The heavier reconciliation-preview UI was declined.
+      // v0.9.14 (Astra's CIP-2, Critical): the proposed legacy link is STAGED —
+      // the old code bound hit.cgid BEFORE the confirmation, so a DECLINED
+      // import still transferred the identity and a later submission under
+      // that id silently updated the wrong hero. The link now commits only
+      // with an accepted row; a decline discards every proposed mutation.
+      let _adopt=null;
       if(cgid&&!hit){
         const legacy=ROSTER.filter(p=>!p.cgid&&p.name===name);
-        if(legacy.length===1){hit=legacy[0];hit.cgid=cgid;}
+        if(legacy.length===1){hit=legacy[0];_adopt=cgid;}
       }
       if(hit){
         // v0.9.13 (Astra's CC-13): EVERY sheet-owned field joins the
         // unchanged test — a DEX/CON change alone used to report unchanged
         // and keep the stale modifiers.
-        if(hit.name===name&&hit.ecl===ecl&&hit.hp===hp&&hit.maxhp===maxhp&&hit.con===conSc&&hit.initmod===initmod){unchanged++;continue;}
+        // v0.9.14 (Astra's CIP-6): a NEW identity link is a REAL update even
+        // when every statistic matches — the unchanged shortcut used to skip
+        // the seat/participant reconciliation, and the departed hero's seat
+        // twinned on return (her two Morgans at 14 and 24 HP).
+        if(_adopt==null&&hit.name===name&&hit.ecl===ecl&&hit.hp===hp&&hit.maxhp===maxhp&&hit.con===conSc&&hit.initmod===initmod){unchanged++;continue;}
         // v0.9.12 (Astra's CC-6 + Adam's decision 6): an import that would
         // REVERT a member to a lower level previews and asks — her Rowan 5
         // silently became Robin 4 from a stale opening export. OK = the
@@ -1419,6 +1429,7 @@ function forgeImport(inp){
         if(typeof hit.ecl==='number'&&ecl<hit.ecl){
           if(!confirm(`The import carries ${name} at level ${ecl}, BELOW the roster's ${hit.name} (level ${hit.ecl}).\n\nOK = restore the older revision (or accept a legitimate level loss).\nCancel = keep the current record.`)){kept++;continue;}
         }
+        if(_adopt!=null)hit.cgid=_adopt;   // CIP-2: the link commits WITH the accepted update
         if(!hit.pid)hit.pid=mintPid();
         if(OPS&&Array.isArray(OPS.combat))for(const row of OPS.combat)if(row.src==='pc'&&((row.pid&&row.pid===hit.pid)||(!row.pid&&row.name===hit.name))){
           row.name=name;row.pid=hit.pid;
@@ -1617,18 +1628,46 @@ function renderF(){
     (solo?'<div class="fwarn">⚠ A lone foe against a full party is out-acted four to one — lone CR-equal foes historically under-perform their level. Consider minions to spread the blows, or aim a band higher. (See the Adjudicator on action economy.)</div>':'');
   renderFSaved();
 }
+// v0.9.14 (Astra's IRO-4, Critical): the library READ is honest — a denied
+// read, invalid JSON or a wrong shape REFUSES the write instead of rebuilding
+// the collection from empty (saving after a transient read failure used to
+// erase every stored encounter; the CC-12 law, applied here). Initialization
+// happens only when the key was successfully read and absent. Rows carry
+// stable ids; changes verify before the draft clears.
+function encLoad(){
+  let raw=null;
+  try{raw=localStorage.getItem('gmf_encounters');}catch(e){return {ok:false,enc:[]};}
+  if(raw==null)return {ok:true,enc:[]};   // genuinely empty first run
+  try{const enc=JSON.parse(raw);return Array.isArray(enc)?{ok:true,enc}:{ok:false,enc:[]};}
+  catch(e){return {ok:false,enc:[]};}
+}
 function forgeSave(){
   if(!TRAY.length)return;
-  let enc=[];try{enc=JSON.parse(localStorage.getItem('gmf_encounters')||'[]');}catch(e){}
-  enc.push({name:document.getElementById('f-encname').value.trim()||'Encounter '+(enc.length+1),tray:TRAY,saved:new Date().toISOString().slice(0,10)});
-  try{localStorage.setItem('gmf_encounters',JSON.stringify(enc));}catch(e){}
+  const L=encLoad();
+  if(!L.ok){forgeImportNote('⚠ The saved-encounter library cannot be read — nothing was written. The tray is kept; export or clear storage, then save again.');return;}
+  const enc=L.enc;
+  enc.push({id:'e'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),name:document.getElementById('f-encname').value.trim()||'Encounter '+(enc.length+1),tray:TRAY,saved:new Date().toISOString().slice(0,10)});
+  try{
+    localStorage.setItem('gmf_encounters',JSON.stringify(enc));
+    const back=JSON.parse(localStorage.getItem('gmf_encounters')||'[]');
+    if(!Array.isArray(back)||back.length!==enc.length)throw new Error('verify');
+  }catch(e){forgeImportNote('⚠ The encounter could not be saved (storage full?). The tray and its name are kept — clear space and save again.');renderFSaved();return;}
   document.getElementById('f-encname').value='';renderFSaved();
 }
-function forgeLoad(i){let enc=[];try{enc=JSON.parse(localStorage.getItem('gmf_encounters')||'[]');}catch(e){}if(enc[i]){TRAY=enc[i].tray;saveForge();renderF();}}
-function forgeDel(i){let enc=[];try{enc=JSON.parse(localStorage.getItem('gmf_encounters')||'[]');}catch(e){}enc.splice(i,1);try{localStorage.setItem('gmf_encounters',JSON.stringify(enc));}catch(e){}renderFSaved();}
+function forgeLoad(i){const L=encLoad();if(!L.ok){forgeImportNote('⚠ The saved-encounter library cannot be read.');return;}if(L.enc[i]){TRAY=L.enc[i].tray;saveForge();renderF();}}
+function forgeDel(i,id){
+  const L=encLoad();
+  if(!L.ok){forgeImportNote('⚠ The saved-encounter library cannot be read — nothing was deleted.');return;}
+  const enc=L.enc;
+  const ix=(id!=null)?enc.findIndex(e=>e&&e.id===id):i;   // stable id first; index = the legacy fallback
+  if(ix<0||ix>=enc.length)return;
+  enc.splice(ix,1);
+  try{localStorage.setItem('gmf_encounters',JSON.stringify(enc));}catch(e){forgeImportNote('⚠ The deletion could not be saved.');}
+  renderFSaved();
+}
 function renderFSaved(){
   let enc=[];try{enc=JSON.parse(localStorage.getItem('gmf_encounters')||'[]');}catch(e){}
-  document.getElementById('f-saved').innerHTML=enc.length?'<div class="fhead" style="margin-top:8px">SAVED ENCOUNTERS</div>'+enc.map((e,i)=>`<div class="frow"><span class="nm">${esc(e.name)}</span><span class="fshare">${e.saved}</span><button class="fbtn" onclick="forgeLoad(${i})">Load</button><button class="fbtn" onclick="forgeDel(${i})">✕</button></div>`).join(''):'';
+  document.getElementById('f-saved').innerHTML=enc.length?'<div class="fhead" style="margin-top:8px">SAVED ENCOUNTERS</div>'+enc.map((e,i)=>`<div class="frow"><span class="nm">${esc(e.name)}</span><span class="fshare">${e.saved}</span><button class="fbtn" onclick="forgeLoad(${i})">Load</button><button class="fbtn" onclick="forgeDel(${i}${e.id?`,'${e.id}'`:''})">✕</button></div>`).join(''):'';
 }
 (function(){const s=document.getElementById('b-lens');if(s)s.value=LENS;})();
 // ===== v0.8.8: THE CG PAIR, PORTED — bug reporter + display selector =====
