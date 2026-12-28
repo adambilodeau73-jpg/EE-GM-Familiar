@@ -674,7 +674,7 @@ function renderB(){
 let OPS=null;
 function opsBlank(){return {id:'s-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),campaign:'',title:'',date:new Date().toISOString().slice(0,10),registers:[],rosterSnapshot:ROSTER.map(p=>({...p})),participants:ROSTER.map(p=>({pid:p.pid||null,name:p.name})),combat:[],round:0,seq:0,events:[]};}
 function opsLoad(){try{OPS=JSON.parse(localStorage.getItem('gmf_session_active'));}catch(e){}if(!OPS)OPS=opsBlank();}
-function opsSave(){try{localStorage.setItem('gmf_session_active',JSON.stringify(OPS));}catch(e){}}
+function opsSave(){try{localStorage.setItem('gmf_session_active',JSON.stringify(OPS));window.__opsSaveWarn=false;}catch(e){window.__opsSaveWarn=true;}}
 function EV(kind,fields){OPS.events.push({seq:++OPS.seq,t:new Date().toISOString(),kind,...(fields||{})});opsSave();renderOpsLog();}
 function opsMeta(){OPS.campaign=document.getElementById('o-campaign').value;OPS.title=document.getElementById('o-title').value;OPS.registers=document.getElementById('o-registers').value.split(/[,;]+/).map(s=>s.trim()).filter(Boolean);opsSave();}
 // v0.9.12 (Astra's CC-3, Critical — leads her sequencing): the archive write
@@ -684,15 +684,35 @@ function opsMeta(){OPS.campaign=document.getElementById('o-campaign').value;OPS.
 // KEPT, the GM is warned and offered an export; a retry never duplicates
 // (the id check skips a push that already landed).
 function opsArchive(){
-  let arc=[];try{arc=JSON.parse(localStorage.getItem('gmf_sessions')||'[]');}catch(e){arc=[];}
-  if(!arc.some(s=>s&&s.id===OPS.id))arc.push(OPS);
+  // v0.9.13 (Astra's CC-12, Critical): the retry UPDATES the matching id with
+  // the LATEST complete snapshot — the v0.9.12 skip-if-present check let a
+  // half-landed archive strand later play (her appended note vanished). And a
+  // malformed archive is NEVER treated as empty: rewriting [] over it would
+  // destroy every earlier session — stop and offer recovery instead.
+  let raw=null;
+  try{raw=localStorage.getItem('gmf_sessions');}catch(e){raw=undefined;}
+  let arc=[];
+  if(raw){
+    try{arc=JSON.parse(raw);if(!Array.isArray(arc))throw new Error('shape');}
+    catch(e){
+      if(confirm('⚠ The session ARCHIVE cannot be read (corrupted?). Nothing was changed — the active session is kept.\n\nExport the active session to a file now? (The stored archive needs recovery before New Session can roll over.)'))opsExport();
+      return false;
+    }
+  }else if(raw===undefined){
+    if(confirm('⚠ Storage is unreachable — the archive cannot be verified. The active session is kept.\n\nExport it to a file now?'))opsExport();
+    return false;
+  }
+  const _i=arc.findIndex(s=>s&&s.id===OPS.id);
+  if(_i>=0)arc[_i]=OPS;else arc.push(OPS);
   try{
     localStorage.setItem('gmf_sessions',JSON.stringify(arc));
     const back=JSON.parse(localStorage.getItem('gmf_sessions')||'[]');
-    if(!back.some(s=>s&&s.id===OPS.id))throw new Error('archive verify failed');
+    const rec=Array.isArray(back)?back.find(s=>s&&s.id===OPS.id):null;
+    // content verification, not mere presence (her read-back-failure case)
+    if(!rec||rec.seq!==OPS.seq||(rec.events||[]).length!==OPS.events.length)throw new Error('archive verify failed');
     return true;
   }catch(e){
-    if(confirm('⚠ The session could NOT be archived (storage full?). It is kept as the active session — nothing was lost.\n\nExport it to a file now? (Clear space, then try New Session again — a retry never duplicates the archive.)'))opsExport();
+    if(confirm('⚠ The session could NOT be archived (storage full?). It is kept as the active session — nothing was lost.\n\nExport it to a file now? (Clear space, then try New Session again — the retry lands the COMPLETE session, never a duplicate.)'))opsExport();
     return false;
   }
 }
@@ -721,7 +741,10 @@ function opsSeed(){
     const f=BESTIARY.find(x=>x.parent===t.fam);
     const v=f&&t.vi>=0?f.variants[t.vi]:null;
     const hp=t.d?t.d.hp:(v?+((String(v.hit_dice||'').match(/\((\d+)\s*hp\)/i)||[])[1]||10)+ +((String(v.t_ac_system_adj||'').match(/\+(\d+)\s*HP/i)||[])[1]||0):10);
-    for(let k=1;k<=t.n;k++)OPS.combat.push({id:'c'+(++OPS.seq),src:'foe',fam:t.fam,vi:t.vi,name:toTitle(t.fam)+(t.label&&t.label!==t.fam?' — '+t.label:'')+(t.n>1?' #'+k:''),init:null,hp,maxhp:hp,cond:[]});
+    // v0.9.13 (Astra's COM-14): the statblock's resolved initiative modifier
+    // rides the seat for tie-breaking (its first signed figure).
+    const _im=(()=>{const m=String((v&&(v.initiative_speed||v.initiative))||'').match(/^\s*([+−-]?\d+)/);return m?+m[1].replace('−','-'):null;})();
+    for(let k=1;k<=t.n;k++)OPS.combat.push({id:'c'+(++OPS.seq),src:'foe',fam:t.fam,vi:t.vi,name:toTitle(t.fam)+(t.label&&t.label!==t.fam?' — '+t.label:'')+(t.n>1?' #'+k:''),init:null,hp,maxhp:hp,initmod:_im,cond:[]});
   }
   EV('encounter',{data:{name:e.name,foes:e.tray.map(t=>({fam:t.fam,n:t.n}))}});
   renderOps();
@@ -837,16 +860,50 @@ function opsRound(){OPS.round++;EV('round',{data:{n:OPS.round}});renderOps();}
 // seats) = 'down': the GM adjudicates, the Familiar never invents a
 // threshold. A stabilized combatant holds until fresh damage reopens the
 // wound; any healing stabilizes (the print).
+// v0.9.13 (Astra's COM-12 + Adam's CON rulings, 12-28): Constitution is
+// resolved by PHYSIOLOGY, then evidence — a dash ('—') is a nonability
+// (standard Construct/Undead: destroyed at 0, FF p.912); an explicit 0 is
+// DEPLETION (dead regardless of HP); a living seat with no recorded score
+// stands at the ASSUMED 10 (Adam's neutral even default — pc and ad-hoc
+// seats; foes without a statblock score stay the GM's 'down' call pending
+// the CCI inference work); the source stays visible and a GM-set score is
+// never silently replaced. Death LATCHES: ordinary healing never revives —
+// recovery from death is an explicit authorized act (☥).
+function opsConOf(c){
+  if(c.con==='—'||c.con==='-'||c.con===false)return {non:true,src:c.conSrc||'printed'};
+  if(typeof c.con==='number')return {v:c.con,src:c.conSrc||'printed'};
+  if(c.src==='foe')return {v:null,src:'unknown'};
+  return {v:10,src:'assumed'};
+}
 function opsStateOf(c){
   if(c.hp==null)return null;
+  if(c.dead)return 'dead';
+  const ci=opsConOf(c);
+  if(!ci.non&&ci.v===0)return 'dead';          // depletion — regardless of HP
+  if(ci.non)return c.hp<=0?'destroyed':'up';   // the construct rule at 0
   if(c.hp>0)return 'up';
-  if(c.hp===0)return c.stable?'stable':'disabled';
-  const con=(typeof c.con==='number')?c.con:null;
-  if(con==null)return 'down';
-  const mod=Math.floor((con-10)/2);
-  if(c.hp<=-con)return 'dead';
+  if(ci.v==null)return 'down';                 // the GM adjudicates
+  if(c.hp===0)return 'disabled';               // at exactly 0: conscious, disabled
+  const mod=Math.floor((ci.v-10)/2);
+  if(c.hp<=-ci.v)return 'dead';
   if(c.hp<=-Math.max(mod,1))return c.stable?'stable':'dying';
   return 'disabled';
+}
+function opsConSet(i){
+  const c=OPS.combat[i];if(!c)return;
+  const ci=opsConOf(c);
+  const v=prompt(`CON for ${c.name} (now ${ci.non?'—':(ci.v==null?'unknown':ci.v)}, ${ci.src}). Enter the score, "-" for a nonability (construct/undead), blank to keep:`);
+  if(v==null||!v.trim())return;
+  if(v.trim()==='-'||v.trim()==='—'){c.con='—';c.conSrc='GM-set';}
+  else{const n=Number(v);if(!Number.isSafeInteger(n)||n<0)return;c.con=n;c.conSrc='GM-set';}
+  opsSave();renderOps();
+}
+function opsRevive(i){
+  const c=OPS.combat[i];if(!c)return;
+  if(!confirm(`${c.name} is DEAD. Mark an authorized return to life (Raise Dead, Combat Medic, a GM correction)? HP stays ${c.hp} — adjust it separately.`))return;
+  delete c.dead;delete c.stable;
+  EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:'dead',to:opsStateOf(c),how:'revived'}});
+  opsSave();renderOps();
 }
 function opsStab(i){
   const c=OPS.combat[i];if(!c)return;
@@ -855,49 +912,59 @@ function opsStab(i){
   opsSave();renderOps();
 }
 function opsHP(i,sign){
-  const amt=Math.floor(Number(document.getElementById('o-amt-'+i).value));
-  if(!isFinite(amt)||amt<=0)return; // signed amounts never reverse a combat action
+  // v0.9.13 (Astra's COM-13): the ORIGINAL number is validated — 1.9 used to
+  // floor into an amount nobody entered.
+  const amt=Number(document.getElementById('o-amt-'+i).value);
+  if(!Number.isSafeInteger(amt)||amt<=0)return;
   const c=OPS.combat[i];
   if(c.hp==null){
-    // CC-1: unknown HP never becomes zero — ask for the baseline once.
+    // CC-1: unknown HP never becomes zero — ask for the baseline once
+    // (zero and negative whole numbers are legitimate baselines).
     const base=prompt(`${c.name} has no recorded HP. Current HP before this ${sign<0?'damage':'healing'}?`);
     if(base==null||!base.trim())return;
-    const bse=Math.floor(Number(base));if(!isFinite(bse))return;
+    const bse=Number(base);if(!Number.isSafeInteger(bse))return;
     c.hp=bse;
   }
   const was=opsStateOf(c);
   if(sign>0){
     // v0.9.12 (Astra's COM-9 + Adam's decision 8): ordinary healing CLAMPS
-    // at the known maximum; going past it is a labeled GM override (temp HP,
-    // a capacity blessing — the GM's call, recorded as such). Unknown max =
-    // no clamp (nothing known to exceed).
+    // at the known maximum; going past it is a labeled GM override.
+    // v0.9.13 (Astra's COM-11): the clamp only ever ADDS — a declined
+    // override at 30/25 applies 0 and KEEPS the authorized excess (the old
+    // snap-to-max healed the hero downward while logging 0).
     if(c.maxhp!=null&&c.hp+amt>c.maxhp){
       if(confirm(`Healing ${amt} would take ${c.name} past the known maximum (${c.maxhp}).\n\nOK = GM override (apply past max — temp HP / capacity, logged as an override).\nCancel = clamp at ${c.maxhp}.`)){
         c.hp+=amt;
         EV('heal',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{amount:amt,remaining:c.hp,override:true}});
       }else{
-        const applied=Math.max(0,c.maxhp-c.hp);c.hp=c.maxhp;
+        const applied=Math.max(0,Math.min(amt,c.maxhp-c.hp));c.hp+=applied;
         EV('heal',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{amount:applied,remaining:c.hp,clamped:true}});
       }
     }else{
       c.hp+=amt;
       EV('heal',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{amount:amt,remaining:c.hp}});
     }
-    if(c.hp<=0&&(was==='dying'||was==='down'))c.stable=true; // any healing stabilizes
-    if(c.hp>0)delete c.stable;
+    // v0.9.13 (COM-12): any healing stabilizes BELOW zero; at exactly 0 the
+    // hero is conscious and disabled (the print) — stable is a below-zero
+    // concept. Ordinary healing never revives the dead (the latch holds).
+    if(c.hp<0&&(was==='dying'||was==='down'))c.stable=true;
+    if(c.hp>=0)delete c.stable;
   }else{
     c.hp-=amt;
     delete c.stable; // fresh damage reopens the wound
     EV('damage',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{amount:amt,remaining:c.hp}});
   }
   // CC-2: transitions are events; a repeated hit in the same state is not.
-  // A FOE with no known CON dropping out of the fight is the classic 'falls'
-  // (the Chronicler's recap voice) — logged ONCE at the crossing; what
-  // 'fallen' means for the creature stays the GM's call (undead, constructs).
+  // v0.9.13 (COM-12): death LATCHES at the transition — later healing moves
+  // the HP, not the state, until the explicit revival (☥). A CON-unknown FOE
+  // crossing out of the fight logs the classic 'falls' ONCE, and the table
+  // now shows the same DOWN the Chronicler records; a nonability's crossing
+  // records 'destroyed'.
   const now=opsStateOf(c);
   if(now!==was){
-    if(now==='dead')EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null});
-    else if(c.src==='foe'&&typeof c.con!=='number'&&(was==='up'||was==null)&&c.hp<=0)EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null});
+    if(now==='dead'){c.dead=true;EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null});}
+    else if(now==='destroyed')EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{how:'destroyed'}});
+    else if(now==='down'&&c.src==='foe'&&(was==='up'||was==null))EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{how:'falls'}});
     else if(now!=='up')EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:was,to:now}});
     else if(was&&was!=='up')EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:was,to:'up'}});
   }
@@ -918,7 +985,7 @@ function renderOpsLog(){
   box.innerHTML='<div class="fhead" style="margin-top:6px">THE LOG <span class="fshare">(append-only — the Chronicler’s transcript)</span></div>'+
     OPS.events.slice(-40).reverse().map(e=>{
       const who=e.target||e.actor||'';
-      const what=e.kind==='damage'?`${e.data.amount} damage → ${e.data.remaining} hp`:e.kind==='heal'?`healed ${e.data.amount} → ${e.data.remaining} hp${e.data.override?' (GM override past max)':e.data.clamped?' (at the known max)':''}`:e.kind==='state'?`${String(e.data.to||'?').toUpperCase()}${e.data.how?' ('+e.data.how+')':e.data.from?' (was '+e.data.from+')':''}`:e.kind==='death'?'falls':e.kind==='round'?`round ${e.data.n}`:e.kind==='scene'?e.data.title:e.kind==='quote'?'“'+e.ic+'”':e.kind==='note'?e.note:e.kind==='loot'?e.data.items.join(', '):e.kind==='condition'?`${e.data.name} ${e.data.on?'on':'off'}`:e.kind==='encounter'?e.data.name:e.kind==='initiative'?'battle is joined':e.kind==='party'?`roll call: ${(e.data.members||[]).join(', ')}`:e.kind==='join'?`${e.who} joins the party`:e.kind==='depart'?`${e.who} departs`:'';
+      const what=e.kind==='damage'?`${e.data.amount} damage → ${e.data.remaining} hp`:e.kind==='heal'?`healed ${e.data.amount} → ${e.data.remaining} hp${e.data.override?' (GM override past max)':e.data.clamped?' (at the known max)':''}`:e.kind==='state'?`${String(e.data.to||'?').toUpperCase()}${e.data.how?' ('+e.data.how+')':e.data.from?' (was '+e.data.from+')':''}`:e.kind==='death'?(e.data&&e.data.how==='destroyed'?'is destroyed':'falls'):e.kind==='round'?`round ${e.data.n}`:e.kind==='scene'?e.data.title:e.kind==='quote'?'“'+e.ic+'”':e.kind==='note'?e.note:e.kind==='loot'?e.data.items.join(', '):e.kind==='condition'?`${e.data.name} ${e.data.on?'on':'off'}`:e.kind==='encounter'?e.data.name:e.kind==='initiative'?'battle is joined':e.kind==='party'?`roll call: ${(e.data.members||[]).join(', ')}`:e.kind==='join'?`${e.who} joins the party`:e.kind==='depart'?`${e.who} departs`:'';
       return `<div class="frow"><span class="fshare" style="min-width:26px">${KINDICON[e.kind]||'·'}</span><span class="nm">${esc(String(what))}</span>${who?`<span class="fshare">${esc(who.replace(/^(pc|foe|x):/,''))}</span>`:''}<span class="fshare">#${e.seq}</span></div>`;
     }).join('');
 }
@@ -927,7 +994,7 @@ function renderOps(){
   document.getElementById('o-campaign').value=OPS.campaign||'';
   document.getElementById('o-title').value=OPS.title||'';
   document.getElementById('o-registers').value=(OPS.registers||[]).join(', ');
-  document.getElementById('o-meta').textContent=`${OPS.date} · ${OPS.events.length} events`;
+  document.getElementById('o-meta').textContent=`${OPS.date} · ${OPS.events.length} events${window.__opsSaveWarn?' · ⚠ NOT SAVING (storage full?) — export the session':''}`;
   document.getElementById('o-round').textContent=OPS.round?('round '+OPS.round):'not yet joined';
   let enc=[];try{enc=JSON.parse(localStorage.getItem('gmf_encounters')||'[]');}catch(e){}
   document.getElementById('o-enc').innerHTML=enc.map((e,i)=>`<option value="${i}">${esc(e.name)}</option>`).join('')||'<option value="-1">(no saved encounters)</option>';
@@ -936,8 +1003,9 @@ function renderOps(){
     // disabled / dying / stable / dead per the print, 'down' where CON is
     // unknown and the GM adjudicates.
     const st=opsStateOf(c);
-    const stchip=st&&st!=='up'?`<span class="chip" style="color:#d47070;border-color:rgba(212,112,112,.45)">${st==='down'?'DOWN (GM)':st.toUpperCase()}</span>`:'';
-    const stab=st==='dying'?`<button class="fbtn" onclick="opsStab(${i})" title="stabilize (Fort DC 15 each turn, Treat Injury DC 15, or any healing — logged)">⚕</button>`:'';
+    const _ci=opsConOf(c);
+    const stchip=st&&st!=='up'?`<span class="chip" style="color:#d47070;border-color:rgba(212,112,112,.45);cursor:pointer" onclick="opsConSet(${i})" title="CON ${_ci.non?'—':(_ci.v==null?'?':_ci.v)} (${_ci.src}) — click to set">${st==='down'?'DOWN (GM)':st.toUpperCase()}</span>`:'';
+    const stab=st==='dying'?`<button class="fbtn" onclick="opsStab(${i})" title="stabilize (Fort DC 15 each turn, Treat Injury DC 15, or any healing — logged)">⚕</button>`:(st==='dead'?`<button class="fbtn" onclick="opsRevive(${i})" title="authorized return to life (Raise Dead, Combat Medic, GM correction — logged)">☥</button>`:'');
     return `<div class="frow${c.hp!=null&&c.hp<=0?' fchaff':''}">
     <input type="number" value="${c.init??''}" placeholder="init" style="width:56px" onchange="opsInit(${i},this.value)" title="initiative">
     <span class="nm">${c.src==='pc'?'🛡 ':c.src==='foe'?'🐾 ':''}${esc(c.name)}${c.cond.length?` <span class="fshare">[${esc(c.cond.join(', '))}]</span>`:''}</span>
@@ -1320,7 +1388,12 @@ function forgeImport(inp){
       const hp=(typeof c.currentHP==='number'&&isFinite(c.currentHP))?c.currentHP:null;
       const maxhp=(typeof c.maxHP==='number'&&isFinite(c.maxHP))?c.maxHP:null;
       const conSc=(Array.isArray(c.attrs)&&typeof c.attrs[2]==='number')?c.attrs[2]:null;
-      const initmod=(Array.isArray(c.attrs)&&typeof c.attrs[1]==='number')?Math.floor((c.attrs[1]-10)/2):null;
+      // v0.9.13 (Astra's COM-14 + Adam's DEX-check ruling): the CG stamps the
+      // COMPLETE initiative-check total (Improved Initiative and every
+      // applicable adjustment, each once) — prefer it, an explicit 0
+      // included; a DEX-only derivation is the marked fallback for older
+      // exports and never wins over the authoritative figure.
+      const initmod=(typeof c.initTotal==='number')?c.initTotal:((Array.isArray(c.attrs)&&typeof c.attrs[1]==='number')?Math.floor((c.attrs[1]-10)/2):null);
       const cgid=c.id!=null?String(c.id):null;
       let hit=cgid?ROSTER.find(p=>p.cgid===cgid):ROSTER.find(p=>!p.cgid&&p.name===name);
       // v0.9.8 (Astra's upgrade-path finding; Adam's sole-user ruling kept
@@ -1334,7 +1407,10 @@ function forgeImport(inp){
         if(legacy.length===1){hit=legacy[0];hit.cgid=cgid;}
       }
       if(hit){
-        if(hit.name===name&&hit.ecl===ecl&&hit.hp===hp&&hit.maxhp===maxhp){unchanged++;continue;}
+        // v0.9.13 (Astra's CC-13): EVERY sheet-owned field joins the
+        // unchanged test — a DEX/CON change alone used to report unchanged
+        // and keep the stale modifiers.
+        if(hit.name===name&&hit.ecl===ecl&&hit.hp===hp&&hit.maxhp===maxhp&&hit.con===conSc&&hit.initmod===initmod){unchanged++;continue;}
         // v0.9.12 (Astra's CC-6 + Adam's decision 6): an import that would
         // REVERT a member to a lower level previews and asks — her Rowan 5
         // silently became Robin 4 from a stale opening export. OK = the
@@ -1366,7 +1442,18 @@ function forgeImport(inp){
         let pid=mintPid();
         if(cgid&&typeof OPS!=='undefined'&&OPS&&Array.isArray(OPS.combat)){
           const seat=OPS.combat.find(r=>r.src==='pc'&&r.cgid&&r.cgid===cgid&&r.pid);
-          if(seat)pid=seat.pid;
+          if(seat){
+            pid=seat.pid;
+            // v0.9.13 (Astra's CC-13): the returning seat runs the SAME
+            // reconciliation as a live one — identity and capacity refresh
+            // (her returning hero kept the old name and 25 max); battle HP,
+            // rolled initiative, conditions and the seat id stay the table's.
+            seat.name=name;
+            if(maxhp!=null)seat.maxhp=maxhp;
+            if(conSc!=null)seat.con=conSc;
+            if(initmod!=null)seat.initmod=initmod;
+            if(typeof opsSave==='function'&&OPS)opsSave();
+          }
         }
         ROSTER.push({name,ecl,cgid,pid,hp,maxhp,con:conSc,initmod});
         added++;
