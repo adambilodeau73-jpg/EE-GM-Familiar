@@ -1398,23 +1398,41 @@ function forgeImport(inp){
     // object, which fell through both tests to [] and imported nothing, in
     // silence. A lone object that looks like a hero now imports as a party
     // of one, and the import always says what it did.
-    // v0.9.17 (Astra's CA-6, Critical): KNOWN FILE MARKERS are examined
-    // BEFORE legacy-character detection, and nothing writes until the type
-    // check passes — a scenario export used to seat "Demo City" as a party
-    // member at ECL 1. Recognized-but-wrong-tool files redirect with an
-    // explanation; unsupported shapes are named.
+    // v0.9.17 (Astra's CA-6) + v0.9.18 (her PPP-1, Critical): KNOWN DOCUMENT
+    // FAMILIES route before legacy-character detection — at the ROOT and on
+    // EVERY array or wrapper member — and the whole request validates before
+    // any mutation. A mixed file (heroes beside a marked document, her
+    // [Ada, Salt Coast]) rejects WHOLE; an unknown marked format (a
+    // publication, her Salt Meridian) refuses with its marker named; a
+    // definitions bundle's classes array is not a class list.
+    const _docKind=(x)=>{
+      if(!x||typeof x!=='object')return null;
+      if(x._eeScenario)return 'a CG SCENARIO export — it defines a setting, not heroes (import it in the CG under Scenarios)';
+      if(x._eeHomebrew)return 'a CG HOMEBREW library (import it in the CG under Homebrew)';
+      if(x._kind==='ee-homebrew-gear')return 'a CG ARMORY file (import it in the CG under the Armory)';
+      if(x.seed==='ee-creature')return 'a CREATURE SEED (import it in the CG under Monstrous Heritage, or field the creature from the bestiary here)';
+      if(Array.isArray(x.events)&&Array.isArray(x.combat)&&x.seq!=null)return 'a GMF SESSION export — a record of play, not a roster';
+      if(x.kind!=null||x._kind!=null)return `an unrecognized "${String(x.kind??x._kind)}" document — not a character file`;
+      return null;
+    };
     if(data&&typeof data==='object'&&!Array.isArray(data)){
-      if(data._eeScenario){forgeImportNote(`"${String(data.name||'This file')}" is a CG SCENARIO export — it defines a setting, not heroes. Import it in the Character Generator (Scenarios).`);return;}
-      if(data._eeHomebrew){forgeImportNote('That is a CG HOMEBREW library — import it in the Character Generator (Homebrew).');return;}
-      if(data.seed==='ee-creature'){forgeImportNote('That is a CREATURE SEED — import it in the Character Generator (Monstrous Heritage), or field the creature from the bestiary here.');return;}
-      if(Array.isArray(data.events)&&Array.isArray(data.combat)&&data.seq!=null){forgeImportNote('That is a GMF SESSION export — a record of play, not a roster. Session recovery reads it from the archive tools.');return;}
+      const _k=_docKind(data);
+      if(_k){forgeImportNote(`"${String(data.name||'This file')}" is ${_k}. Nothing was changed.`);return;}
     }
     let chars=Array.isArray(data)?data:(Array.isArray(data&&data.chars)?data.chars:null);
     if(!chars&&data&&typeof data==='object'&&(data.name||data.classes||data.attrs))chars=[data];
-    // the minimum structure for a HERO: a name plus actual build evidence —
-    // a bare {name} (her Demo City) is not a character. A genuine sparse
-    // legacy hero keeps the reviewed route via classes/attrs/id/a level.
-    if(chars)chars=chars.filter(x=>x&&typeof x==='object'&&(Array.isArray(x.classes)||Array.isArray(x.attrs)||x.heroClass!==undefined||x.id!=null||typeof x.ecl==='number'||typeof x.level==='number'));
+    if(chars){
+      const _mixed=chars.map(_docKind).find(Boolean);
+      if(_mixed){forgeImportNote(`That file MIXES heroes with ${_mixed} — nothing was imported. Separate the documents and retry.`);return;}
+    }
+    // the minimum structure for a HERO: a name or id plus actual build
+    // evidence — leveled class ENTRIES or numeric attributes, never a
+    // definitions array; a genuine sparse legacy hero keeps the reviewed
+    // route via heroClass, an id, or a recorded level.
+    if(chars)chars=chars.filter(x=>x&&typeof x==='object'
+      &&((Array.isArray(x.classes)&&x.classes.length&&x.classes.every(e=>e&&(typeof e.level==='number'||typeof e.lvl==='number'||typeof e==='string')))
+         ||(Array.isArray(x.attrs)&&x.attrs.length>=6&&x.attrs.every(v=>typeof v==='number'))
+         ||x.heroClass!==undefined||x.id!=null||typeof x.ecl==='number'||typeof x.level==='number'));
     // v0.9.6 (Astra H3): identity-aware import — the CG id travels with the
     // member, so a reimport UPDATES the same hero instead of appending a
     // twin (four PCs imported twice used to count eight and inflate the
@@ -1544,7 +1562,10 @@ function forgeImport(inp){
         added++;
       }
     }
-    saveForge();if(updated&&typeof opsSave==='function'&&OPS)opsSave();renderF();if(updated&&typeof renderOps==='function')try{renderOps();}catch(e){}
+    // v0.9.18 (Astra's PPP-1 rider): a rejected or empty import WRITES NOTHING
+    // — her empty test store was acquiring roster/tray keys from the save.
+    if(added||updated)saveForge();
+    if(updated&&typeof opsSave==='function'&&OPS)opsSave();renderF();if(updated&&typeof renderOps==='function')try{renderOps();}catch(e){}
     const bits=[added?`${added} added`:'',updated?`${updated} updated`:'',unchanged?`${unchanged} unchanged`:'',kept?`${kept} kept (older revision declined)`:'',skipped?`${skipped} skipped (unrecognizable)`:''].filter(Boolean).join(', ');
     forgeImportNote(bits?`Import from ${fname}: ${bits}.`:`No heroes recognized in ${fname} — expected a CG roster export (Export Roster) or a single-hero export.`);
   }catch(e){forgeImportNote(`Could not read ${fname} — not valid JSON (expected a Character Generator export).`);}};
