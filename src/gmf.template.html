@@ -827,7 +827,12 @@ function opsParty(){
       // v0.9.12 (CC-1): the seat opens with the SHEET's HP — the CG export
       // governs (Adam's decision 5); a hand-added member stays null (unknown)
       // and the first adjustment asks for a baseline instead of assuming 0.
-      OPS.combat.push({id:'c'+(++OPS.seq),src:'pc',pid:p.pid,cgid:p.cgid||null,name:p.name,init:null,hp:(p.hp??null),maxhp:(p.maxhp??null),con:(p.con??null),initmod:(p.initmod??null),cond:[]});
+      // v0.9.17 (CAM-6): a hero who ARRIVES deceased latches so at seating —
+      // no invented killing blow, no fresh death event, no rescue clock; and
+      // ordinary healing cannot revive them by the import route either.
+      const _seat={id:'c'+(++OPS.seq),src:'pc',pid:p.pid,cgid:p.cgid||null,name:p.name,init:null,hp:(p.hp??null),maxhp:(p.maxhp??null),con:(p.con??null),conImported:(p.con??null),initmod:(p.initmod??null),cond:[]};
+      if(typeof opsStateOf==='function'&&opsStateOf(_seat)==='dead')_seat.dead=true;
+      OPS.combat.push(_seat);
     }
     if(_partFind(parts,p)<0){
       parts.push({pid:p.pid,name:p.name});
@@ -882,6 +887,7 @@ function opsConOf(c){
 function opsStateOf(c){
   if(c.hp==null)return null;
   if(c.dead)return 'dead';
+  if(c.destroyed)return 'destroyed';   // v0.9.17 (CAM-6): destruction latches like death
   const ci=opsConOf(c);
   if(!ci.non&&ci.v===0)return 'dead';          // depletion — regardless of HP
   if(ci.non)return c.hp<=0?'destroyed':'up';   // the construct rule at 0
@@ -893,26 +899,56 @@ function opsStateOf(c){
   if(c.hp<=-Math.max(mod,1))return c.stable?'stable':'dying';
   return 'disabled';
 }
+// v0.9.17 (Astra's CAM-6): ONE TRANSITION PROCEDURE for every effective
+// HP / CON / physiology change, whatever the entry route — direct damage,
+// a CON adjustication, an import refresh, a withdrawal. Death and destruction
+// LATCH here and only here; healing moves hit points, never states; the
+// explicit ☥ revival is the only way back. A repeated change in the same
+// state is not an event.
+function opsTransition(c,was,how){
+  const now=opsStateOf(c);
+  if(now===was)return now;
+  if(now==='dead'){if(!c.dead){c.dead=true;EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null,...(how?{data:{how}}:{})});}}
+  else if(now==='destroyed'){if(!c.destroyed){c.destroyed=true;EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{how:'destroyed'}});}}
+  else if(now==='down'&&c.src==='foe'&&(was==='up'||was==null))EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{how:'falls'}});
+  else if(now!=='up')EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:was,to:now,...(how?{how}:{})}});
+  else if(was&&was!=='up')EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:was,to:'up',...(how?{how}:{})}});
+  return now;
+}
 function opsConSet(i){
   const c=OPS.combat[i];if(!c)return;
   const ci=opsConOf(c);
-  const v=prompt(`CON for ${c.name} (now ${ci.non?'—':(ci.v==null?'unknown':ci.v)}, ${ci.src}). Enter the score, "-" for a nonability (construct/undead), blank to keep:`);
+  // v0.9.17 (Astra's CAM-5): the GM sees BOTH layers and may deliberately
+  // withdraw the adjudicated value back to the sheet's — with the state
+  // consequence PREVIEWED and the transition recorded once.
+  const _sheet=(typeof c.conImported==='number'||c.conImported==='—')?c.conImported:null;
+  const v=prompt(`CON for ${c.name} (now ${ci.non?'—':(ci.v==null?'unknown':ci.v)}, ${ci.src}${_sheet!=null&&ci.src==='GM-set'?`; the sheet says ${_sheet}`:''}). Enter the score, "-" for a nonability, "sheet" to withdraw the GM value, blank to keep:`);
   if(v==null||!v.trim())return;
-  if(v.trim()==='-'||v.trim()==='—'){c.con='—';c.conSrc='GM-set';}
+  const was=opsStateOf(c);
+  if(/^sheet$/i.test(v.trim())){
+    if(_sheet==null)return;
+    const _next={...c,con:_sheet,conSrc:'printed'};
+    const _preview=opsStateOf(_next);
+    if(_preview!==was&&!confirm(`Withdrawing the GM-set CON returns ${c.name} to the sheet's ${_sheet} — the state becomes ${String(_preview).toUpperCase()} (now ${String(was).toUpperCase()}). Proceed?`))return;
+    c.con=_sheet;c.conSrc='printed';
+  }
+  else if(v.trim()==='-'||v.trim()==='—'){c.con='—';c.conSrc='GM-set';}
   else{const n=Number(v);if(!Number.isSafeInteger(n)||n<0)return;c.con=n;c.conSrc='GM-set';}
+  opsTransition(c,was,'CON adjudication');
   opsSave();renderOps();
 }
 function opsRevive(i){
   const c=OPS.combat[i];if(!c)return;
-  if(!confirm(`${c.name} is DEAD. Mark an authorized return to life (Raise Dead, Combat Medic, a GM correction)? HP stays ${c.hp} — adjust it separately.`))return;
-  delete c.dead;delete c.stable;
+  if(!confirm(`${c.name} is ${c.destroyed?'DESTROYED':'DEAD'}. Mark an authorized return (Raise Dead, Combat Medic, repair, a GM correction)? HP stays ${c.hp} — adjust it separately.`))return;
+  delete c.dead;delete c.destroyed;delete c.stable;
   EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:'dead',to:opsStateOf(c),how:'revived'}});
   opsSave();renderOps();
 }
 function opsStab(i){
   const c=OPS.combat[i];if(!c)return;
+  const was=opsStateOf(c);
   c.stable=true;
-  EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:'dying',to:'stable',how:'stabilized'}});
+  opsTransition(c,was,'stabilized');
   opsSave();renderOps();
 }
 function opsHP(i,sign){
@@ -958,20 +994,9 @@ function opsHP(i,sign){
     delete c.stable; // fresh damage reopens the wound
     EV('damage',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{amount:amt,remaining:c.hp}});
   }
-  // CC-2: transitions are events; a repeated hit in the same state is not.
-  // v0.9.13 (COM-12): death LATCHES at the transition — later healing moves
-  // the HP, not the state, until the explicit revival (☥). A CON-unknown FOE
-  // crossing out of the fight logs the classic 'falls' ONCE, and the table
-  // now shows the same DOWN the Chronicler records; a nonability's crossing
-  // records 'destroyed'.
-  const now=opsStateOf(c);
-  if(now!==was){
-    if(now==='dead'){c.dead=true;EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null});}
-    else if(now==='destroyed')EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{how:'destroyed'}});
-    else if(now==='down'&&c.src==='foe'&&(was==='up'||was==null))EV('death',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{how:'falls'}});
-    else if(now!=='up')EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:was,to:now}});
-    else if(was&&was!=='up')EV('state',{target:opsRef(c),tid:c.id,pid:c.pid||null,data:{from:was,to:'up'}});
-  }
+  // CC-2 + v0.9.17 (CAM-6): the ONE transition procedure — death and
+  // destruction latch there; a repeated hit in the same state is no event.
+  opsTransition(c,was);
   opsSave();renderOps();
 }
 function opsCond(i){
@@ -1373,8 +1398,23 @@ function forgeImport(inp){
     // object, which fell through both tests to [] and imported nothing, in
     // silence. A lone object that looks like a hero now imports as a party
     // of one, and the import always says what it did.
+    // v0.9.17 (Astra's CA-6, Critical): KNOWN FILE MARKERS are examined
+    // BEFORE legacy-character detection, and nothing writes until the type
+    // check passes — a scenario export used to seat "Demo City" as a party
+    // member at ECL 1. Recognized-but-wrong-tool files redirect with an
+    // explanation; unsupported shapes are named.
+    if(data&&typeof data==='object'&&!Array.isArray(data)){
+      if(data._eeScenario){forgeImportNote(`"${String(data.name||'This file')}" is a CG SCENARIO export — it defines a setting, not heroes. Import it in the Character Generator (Scenarios).`);return;}
+      if(data._eeHomebrew){forgeImportNote('That is a CG HOMEBREW library — import it in the Character Generator (Homebrew).');return;}
+      if(data.seed==='ee-creature'){forgeImportNote('That is a CREATURE SEED — import it in the Character Generator (Monstrous Heritage), or field the creature from the bestiary here.');return;}
+      if(Array.isArray(data.events)&&Array.isArray(data.combat)&&data.seq!=null){forgeImportNote('That is a GMF SESSION export — a record of play, not a roster. Session recovery reads it from the archive tools.');return;}
+    }
     let chars=Array.isArray(data)?data:(Array.isArray(data&&data.chars)?data.chars:null);
     if(!chars&&data&&typeof data==='object'&&(data.name||data.classes||data.attrs))chars=[data];
+    // the minimum structure for a HERO: a name plus actual build evidence —
+    // a bare {name} (her Demo City) is not a character. A genuine sparse
+    // legacy hero keeps the reviewed route via classes/attrs/id/a level.
+    if(chars)chars=chars.filter(x=>x&&typeof x==='object'&&(Array.isArray(x.classes)||Array.isArray(x.attrs)||x.heroClass!==undefined||x.id!=null||typeof x.ecl==='number'||typeof x.level==='number'));
     // v0.9.6 (Astra H3): identity-aware import — the CG id travels with the
     // member, so a reimport UPDATES the same hero instead of appending a
     // twin (four PCs imported twice used to count eight and inflate the
@@ -1461,10 +1501,17 @@ function forgeImport(inp){
           row.name=name;row.pid=hit.pid;
           // the seat's CAPACITY follows the sheet; battle damage (row.hp)
           // is the table's own state and is preserved (her CC-1 test).
+          // v0.9.17 (Astra's CAM-5, Critical): the sheet's CON lands in the
+          // IMPORTED layer — a GM-SET adjudication is never overwritten by a
+          // rename-and-reimport (her CON 18 became the sheet's 12 under the
+          // GM label and the hero died without an event); a legitimate
+          // refresh runs the ONE transition procedure, latched and recorded.
+          const _was=(typeof opsStateOf==='function')?opsStateOf(row):null;
           if(maxhp!=null)row.maxhp=maxhp;
-          if(conSc!=null)row.con=conSc;
+          if(conSc!=null){row.conImported=conSc;if(row.conSrc!=='GM-set'){row.con=conSc;if(!row.conSrc)row.conSrc='printed';}}
           if(initmod!=null)row.initmod=initmod;
           if(cgid&&!row.cgid)row.cgid=cgid;
+          if(typeof opsTransition==='function'&&_was!==undefined)opsTransition(row,_was,'sheet refresh');
         }
         // v0.9.9 (RC2b): the participants record follows the rename by local
         // id — past events keep their historical display names untouched.
@@ -1482,13 +1529,14 @@ function forgeImport(inp){
           if(seat){
             pid=seat.pid;
             // v0.9.13 (Astra's CC-13): the returning seat runs the SAME
-            // reconciliation as a live one — identity and capacity refresh
-            // (her returning hero kept the old name and 25 max); battle HP,
-            // rolled initiative, conditions and the seat id stay the table's.
+            // reconciliation as a live one; v0.9.17 (CAM-5): through the
+            // same adjudication-respecting layers and transition procedure.
+            const _was=(typeof opsStateOf==='function')?opsStateOf(seat):null;
             seat.name=name;
             if(maxhp!=null)seat.maxhp=maxhp;
-            if(conSc!=null)seat.con=conSc;
+            if(conSc!=null){seat.conImported=conSc;if(seat.conSrc!=='GM-set'){seat.con=conSc;if(!seat.conSrc)seat.conSrc='printed';}}
             if(initmod!=null)seat.initmod=initmod;
+            if(typeof opsTransition==='function'&&_was!==undefined)opsTransition(seat,_was,'sheet refresh');
             if(typeof opsSave==='function'&&OPS)opsSave();
           }
         }
